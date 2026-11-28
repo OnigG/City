@@ -1,0 +1,6 @@
+/Legacy CSL/
+/docs/legacy-csl/
+/Builds/
+.DS_Store
+.godot/
+export_credentials.cfg
