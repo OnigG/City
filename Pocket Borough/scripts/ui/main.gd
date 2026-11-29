@@ -4,6 +4,7 @@ const City = preload("res://scripts/simulation/city.gd")
 const Catalog = preload("res://scripts/ui/tool_catalog.gd")
 const CitySave = preload("res://scripts/persistence/city_save.gd")
 const Board = preload("res://scripts/board/board.gd")
+const Radar = preload("res://scripts/ui/traffic_radar.gd")
 const TABLE = preload("res://assets/shaders/survey_table.gdshader")
 const ORIGIN := Vector2(26, 138)
 const PAPER := Color("#edf2f4")
@@ -48,6 +49,7 @@ var message_timer := 0.0
 var save_timer := -1.0
 var settings := CitySave.new()
 var traffic_button: Button
+var radar := Radar.new()
 var progress: ProgressBar
 var save_failed := false
 
@@ -163,7 +165,7 @@ func make_interface() -> void:
 	panel(Rect2(819, 91, 1, 608), Color("#d3cdbb"))
 	button_at("บัญชีเมือง",Rect2(998,88,96,32),open_budget,15)
 	setup_budget()
-	label_at("บริหารเมือง", Rect2(845, 84, 249, 40), 25, INK, true)
+	labels.sidebar = label_at("บริหารเมือง", Rect2(845, 84, 150, 40), 25, INK, true)
 	for i in 4:
 		tab_buttons.append(button_at(["ทาง","โซน","บริการ","เขต"][i], Rect2(845+i*63,126,61,31),select_group.bind(i),15))
 	for area in [1,2]:
@@ -196,7 +198,7 @@ func make_interface() -> void:
 	tax_controls.append(button_at("−",Rect2(845,648,42,32),adjust_tax.bind(-1),16))
 	tax_controls.append(label_at("",Rect2(898,648,142,32),16,INK,true))
 	tax_controls.append(button_at("+",Rect2(1051,648,42,32),adjust_tax.bind(1),16))
-	traffic_button = button_at("ดูความหนาแน่นถนน", Rect2(845,412,249,33), toggle_traffic, 15)
+	traffic_button = button_at("เปิด Radar จราจร", Rect2(845,412,249,33), toggle_traffic, 15)
 	labels.goal = label_at("", Rect2(845,455,249,28), 16, INK, true)
 	progress = ProgressBar.new()
 	progress.position = Vector2(845,487)
@@ -211,6 +213,20 @@ func make_interface() -> void:
 	labels.controls = label_at("ลากขวา หมุน  ·  ล้อเมาส์ ซูม\nShift + ลากขวา เลื่อนมุมมอง", Rect2(845,653,250,57), 14, MUTED)
 	panel(Rect2(26, 668, 5, 27), Color("#c48454"))
 	labels.hint = label_at("", Rect2(41, 663, 755, 40), 16, INK)
+	radar.position = Vector2(845, 174)
+	radar.size = Vector2(249, 184)
+	radar.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	radar.cell_selected.connect(select_radar_cell)
+	radar.hide()
+	add_child(radar)
+	board.camera_changed.connect(sync_radar_camera)
+	labels.radar_scale = label_at("0%  รถน้อย", Rect2(845, 357, 125, 27), 13, MUTED)
+	labels.radar_max = label_at("หนาแน่น  100%", Rect2(969, 357, 125, 27), 13, MUTED)
+	labels.radar_max.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	labels.radar_segment = label_at("", Rect2(845, 397, 249, 28), 19, INK, true)
+	labels.radar_details = label_at("", Rect2(845, 433, 249, 103), 15, MUTED)
+	for key in ["radar_scale", "radar_max", "radar_segment", "radar_details"]:
+		labels[key].hide()
 
 func select_region(id: int) -> void:
 	dragging = false
@@ -218,6 +234,7 @@ func select_region(id: int) -> void:
 	if not regions.has(id):
 		regions[id] = settings.open_city(id)
 	city = regions[id]
+	radar.selected = Board.INVALID
 	camera_drag = MOUSE_BUTTON_NONE
 	board.set_hover(Board.INVALID, tool)
 	board.set_city(city)
@@ -290,35 +307,50 @@ func select_group(id: int) -> void:
 	select_tool(Catalog.GROUPS[id][0])
 
 func select_tool(key: String) -> void:
+	if board.show_traffic:
+		toggle_traffic()
 	if key not in Catalog.GROUPS[group]:
 		for i in Catalog.GROUPS.size():
 			if key in Catalog.GROUPS[i]:
 				group = i
 				break
-	for i in tab_buttons.size():
-		paint_button(tab_buttons[i],i == group)
-	for k: String in tool_buttons:
-		var index: int = Catalog.GROUPS[group].find(k)
-		tool_buttons[k].visible = index >= 0
-		tool_buttons[k].position.y = 162 + maxi(index,0)*35
-	for nodes: Array in demand_bars.values():
-		for node: Control in nodes:
-			node.visible = group == 1
-	labels.demand.visible = group == 1
-	for button in policy_buttons:
-		button.visible = group == 3
-	for node in tax_controls:
-		node.visible = group != 0
 	board.planning_view = group
 	board.update_overlay()
-	labels.controls.visible = group == 0
 	tool = key
 	board.set_hover(board.hovered, key)
 	dragging = false
 	message_timer = 0.0
-	for k: String in tool_buttons:
-		paint_button(tool_buttons[k], k == key)
+	update_sidebar()
 	refresh()
+
+func update_sidebar() -> void:
+	var inspecting := board.show_traffic
+	labels.sidebar.text = "Radar จราจร" if inspecting else "บริหารเมือง"
+	for i in tab_buttons.size():
+		paint_button(tab_buttons[i], not inspecting and i == group)
+	for key: String in tool_buttons:
+		var index: int = Catalog.GROUPS[group].find(key)
+		tool_buttons[key].visible = not inspecting and index >= 0
+		tool_buttons[key].position.y = 162 + maxi(index, 0) * 35
+		paint_button(tool_buttons[key], key == tool)
+	for nodes: Array in demand_bars.values():
+		for node: Control in nodes:
+			node.visible = not inspecting and group == 1
+	labels.demand.visible = not inspecting and group == 1
+	for button in policy_buttons:
+		button.visible = not inspecting and group == 3
+	for node in tax_controls:
+		node.visible = not inspecting and group != 0
+	labels.controls.visible = not inspecting and group == 0
+	for key in ["goal", "tip", "income"]:
+		labels[key].visible = not inspecting
+	progress.visible = not inspecting
+	radar.visible = inspecting
+	for key in ["radar_scale", "radar_max", "radar_segment", "radar_details"]:
+		labels[key].visible = inspecting
+	traffic_button.position.y = 652 if inspecting else 412
+	traffic_button.text = "กลับไปสร้างเมือง" if inspecting else "เปิด Radar จราจร"
+	paint_button(traffic_button, inspecting)
 
 func toggle_sound() -> void:
 	sound_enabled = not sound_enabled
@@ -330,10 +362,51 @@ func toggle_sound() -> void:
 
 func toggle_traffic() -> void:
 	board.show_traffic = not board.show_traffic
-	paint_button(traffic_button,board.show_traffic)
-	traffic_button.text = "ปิดแผนที่ความหนาแน่น" if board.show_traffic else "ดูความหนาแน่นถนน"
-	board.update_transport()
+	radar.selected = Board.INVALID
+	dragging = false
+	update_sidebar()
+	board.update_overlay()
+	board.update_preview()
+	sync_radar_camera()
+	if not board.show_traffic:
+		board.draw_traffic_trace(Board.INVALID, [])
 	refresh()
+
+func sync_radar_camera() -> void:
+	if radar.visible:
+		radar.view_corners = board.view_corners()
+		radar.queue_redraw()
+
+func select_radar_cell(cell: Vector2i) -> void:
+	board.focus_on(cell)
+	inspect_road(cell)
+
+func inspect_road(cell: Vector2i) -> void:
+	radar.selected = cell if city.is_route(cell) else Board.INVALID
+	refresh_radar()
+
+func refresh_radar() -> void:
+	radar.city = city
+	radar.paths.clear()
+	if not city.is_route(radar.selected):
+		radar.selected = Board.INVALID
+		labels.radar_segment.text = "เลือกช่วงถนน"
+		labels.radar_details.text = "คลิกแผนที่ย่อเพื่อเลื่อนกล้อง\nคลิกถนนเพื่อดูเส้นทางที่ผ่าน"
+	else:
+		var counts := {"car": 0, "bus": 0, "truck": 0, "garbage": 0}
+		for service: Dictionary in city.services:
+			if counts.has(service.mode) and radar.selected in service.path:
+				radar.paths.append(service)
+				counts[service.mode] += int(service.vehicles)
+		var cell := radar.selected
+		var status := "ปิดทาง" if city.blocked.has(cell) else "%d%%" % city.density.get(cell, 0)
+		labels.radar_segment.text = "ช่วง (%d, %d)   ·   %s" % [cell.x, cell.y, status]
+		labels.radar_details.text = "รถที่จัดผ่านช่วงนี้ (คัน)\nรถยนต์ %d     รถเมล์ %d\nรถบรรทุก %d     รถเก็บขยะ %d" % [
+			counts.car, counts.bus, counts.truck, counts.garbage]
+		if not radar.paths.is_empty():
+			labels.radar_details.text += "\n\nเส้นสีขาวแสดงเส้นทางที่ใช้ช่วงนี้"
+	board.draw_traffic_trace(radar.selected, radar.paths)
+	radar.queue_redraw()
 
 func toggle_pause() -> void:
 	paused = not paused
@@ -370,8 +443,8 @@ func refresh() -> void:
 			if City.Development.GROW.has(kind):
 				pending += 1
 		labels.tip.text = "แปลงรอสร้าง %d   ·   มีปัญหา %d\nส่งสินค้าสำเร็จ %d คู่   ·   ฿%d / วัน\nชี้แปลงเพื่อดูน้ำ ไฟ และการเติบโต" % [pending,city.development.problems.size(),city.development.deliveries,4*city.development.deliveries]
-	elif board.show_traffic:
-		labels.tip.text += "  ·  เขียว → แดง"
+	if board.show_traffic:
+		refresh_radar()
 	update_hint()
 
 func update_hint() -> void:
@@ -380,6 +453,8 @@ func update_hint() -> void:
 	var lot := city.lot_owner(board.hovered)
 	if save_failed:
 		labels.hint.text = "บันทึกลงเครื่องไม่สำเร็จ เมืองยังเล่นต่อได้ในรอบนี้"
+	elif board.show_traffic:
+		labels.hint.text = traffic_hint()
 	elif message_timer > 0.0:
 		labels.hint.text = message
 	elif City.BOUNDS.has_point(board.hovered) and tool == "remove":
@@ -394,24 +469,28 @@ func update_hint() -> void:
 		var reason := city.problem(board.hovered,tool)
 		var status := city.development.lot_status(city,lot)
 		labels.hint.text = reason + "  ·  " + status if not reason.is_empty() else status
-	elif board.show_traffic and city.structures.get(board.hovered) in City.Development.HOMES:
-		var names := {"walk":"เดิน","car":"รถยนต์","bus":"รถเมล์","air":"เครื่องบิน"}
-		if city.routes.has(board.hovered):
-			var parts := PackedStringArray()
-			for mode: String in city.modes[board.hovered]:
-				if parts.is_empty() or parts[-1] != names[mode]:
-					parts.append(names[mode])
-			labels.hint.text = "ไปที่ทำงาน %s   ·   %s" % [city.routes[board.hovered][-1], " → ".join(parts)]
-		else:
-			labels.hint.text = "ยังเดินทางไปทำงานไม่ได้"
-	elif board.show_traffic and city.is_route(board.hovered):
-		labels.hint.text = "ความหนาแน่นถนน %d%%   ·   %s" % [city.density.get(board.hovered,0), Catalog.ITEMS[tool].hint]
 	elif City.BOUNDS.has_point(board.hovered):
 		var reason := city.problem(board.hovered, tool)
 		var unit := " / แห่ง" if City.LOT_SIZES.has(tool) else " / ช่อง"
 		labels.hint.text = reason if not reason.is_empty() else "%s  ·  ฿%d%s" % [Catalog.ITEMS[tool].hint,City.PRICE[tool],unit]
 	else:
 		labels.hint.text = Catalog.ITEMS[tool].hint
+
+func traffic_hint() -> String:
+	var cell := board.hovered
+	if city.is_route(cell):
+		var status := "ถนนปิดทาง" if city.blocked.has(cell) else "ความหนาแน่นถนน %d%%" % city.density.get(cell, 0)
+		return status + "   ·   คลิกเพื่อดูเส้นทาง"
+	if city.structures.get(cell) not in City.Development.HOMES:
+		return "คลิกถนนบนกระดานหรือแผนที่ย่อเพื่อดูการเดินทาง"
+	if not city.routes.has(cell):
+		return "ยังเดินทางไปทำงานไม่ได้"
+	var names := {"walk": "เดิน", "car": "รถยนต์", "bus": "รถเมล์", "air": "เครื่องบิน"}
+	var parts := PackedStringArray()
+	for mode: String in city.modes[cell]:
+		if parts.is_empty() or parts[-1] != names[mode]:
+			parts.append(names[mode])
+	return "ไปที่ทำงาน %s   ·   %s" % [city.routes[cell][-1], " → ".join(parts)]
 
 func _process(delta: float) -> void:
 	if not paused:
@@ -524,6 +603,10 @@ func _input(event: InputEvent) -> void:
 			if not event.pressed or not inside or camera_drag != MOUSE_BUTTON_NONE:
 				return
 			var cell := board.cell_at(local)
+			if board.show_traffic:
+				inspect_road(cell)
+				get_viewport().set_input_as_handled()
+				return
 			if City.BOUNDS.has_point(cell):
 				place(cell)
 				last_cell = cell

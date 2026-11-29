@@ -20,9 +20,12 @@ func click(game, tool: String, cell: Vector2i) -> void:
 	var screen: Vector2 = game.board.camera.unproject_position(world) * game.board.size / Vector2(game.board.scene.size)
 	game.board.set_hover(cell,tool)
 	verify(game.board.cell_at(screen) == cell, "projected cell %s" % cell)
+	click_screen(game, screen + game.ORIGIN)
+
+func click_screen(game, screen: Vector2) -> void:
 	for down in [true,false]:
 		var event := InputEventMouseButton.new()
-		event.position = screen + game.ORIGIN
+		event.position = screen
 		event.button_index = MOUSE_BUTTON_LEFT
 		event.pressed = down
 		game.get_viewport().push_input(event,true)
@@ -112,13 +115,28 @@ func run() -> void:
 	game.board.update_transport()
 	verify(game.board.traffic_overlay.visible and game.board.traffic_overlay.mesh != null,"traffic map rendered")
 	var funds: int = game.city.funds
+	var east := Vector2i(14,8)
+	var radar_point: Vector2 = (Vector2(east)+Vector2(0.5,0.5))*game.radar.map_size()/Vector2(City.BOUNDS.size)
+	click_screen(game,game.radar.position+radar_point)
+	verify(game.radar.selected == east and game.board.focus == Vector3(14.5,0,8.5),"radar click centers the camera on the same road")
+	verify(game.board.traffic_trace.mesh != null and game.radar.paths.size() == 2 and game.labels.radar_details.text.contains("รถยนต์ 2"),"both scheduled car paths appear at the east connector")
+	var outline: PackedVector2Array = game.radar.view_corners
+	game.turn_camera(0.2)
+	verify(game.radar.view_corners != outline,"radar view outline follows camera rotation")
+	var bridge := Vector3(11.5,0,8.5)
+	var board_point: Vector2 = game.board.camera.unproject_position(bridge)*game.board.size/Vector2(game.board.scene.size)
+	click_screen(game,game.ORIGIN+board_point)
+	verify(game.radar.selected == Vector2i(11,8) and game.radar.paths.size() == 1 and game.city.funds == funds and not game.board.preview.visible,"board click after rotation inspects the bridge without building")
 	var snapshot: Dictionary = game.city.traffic_buffer.duplicate()
 	var levels: Dictionary = game.city.density.duplicate()
 	game.select_region(1)
+	verify(game.radar.city == game.city and game.radar.selected == game.Board.INVALID and not game.board.traffic_trace.visible,"switching maps clears the selected road and path trace")
 	verify(game.city.workers() == 2 and game.city.funds == 82 and game.city.day == 5 and game.city.elapsed == 7.25 and game.city.density.is_empty(),"legacy save migration")
 	verify(game.city.lot_area(Vector2i(13,8),"remove").size == Vector2i.ONE and game.city.is_route(Vector2i(14,8)), "legacy airport keeps its neighboring road")
 	game.select_region(2)
 	game.select_region(0)
+	game.tab_buttons[0].pressed.emit()
+	verify(not game.radar.visible and game.tool_buttons.road.visible,"construction tab returns to the building tools")
 	game.save_game()
 	game.free()
 	var restored = Main.instantiate()

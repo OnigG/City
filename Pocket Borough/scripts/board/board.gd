@@ -1,9 +1,12 @@
 extends TextureRect
 
+signal camera_changed
+
 const City = preload("res://scripts/simulation/city.gd")
 const Art = preload("res://assets/models/diorama_art.gd")
 const StreetFurniture = preload("res://assets/models/street_furniture.gd")
 const Activity = preload("res://scripts/board/activity.gd")
+const Radar = preload("res://scripts/ui/traffic_radar.gd")
 const MAPS = [preload("res://assets/maps/terrain/terrain_0.png"), preload("res://assets/maps/terrain/terrain_1.png"), preload("res://assets/maps/terrain/terrain_2.png")]
 const CENTER := Vector3(12, 0, 8)
 const INITIAL_ANGLE := PI / 7.0
@@ -33,6 +36,7 @@ var trees: Dictionary = {}
 var planning_view := 1
 var show_traffic := false
 var traffic_overlay := MeshInstance3D.new()
+var traffic_trace := MeshInstance3D.new()
 var clock := 0.0
 
 func _ready() -> void:
@@ -46,7 +50,7 @@ func _ready() -> void:
 	scene.render_target_update_mode = SubViewport.UPDATE_ALWAYS
 	add_child(scene)
 	scene.add_child(world)
-	for node in [camera, terrain, landscape, greenery, town, traffic_overlay, activity, preview]:
+	for node in [camera, terrain, landscape, greenery, town, traffic_overlay, traffic_trace, activity, preview]:
 		world.add_child(node)
 	cover_material.shader = preload("res://assets/shaders/lot_cover.gdshader")
 	greenery.material_override = cover_material
@@ -63,6 +67,19 @@ func update_camera() -> void:
 	camera.size = span
 	camera.position = focus + Vector3(sin(angle), 0.82, cos(angle)).normalized() * 45.0
 	camera.look_at(focus)
+	camera_changed.emit()
+
+func focus_on(cell: Vector2i) -> void:
+	focus.x = cell.x + 0.5
+	focus.z = cell.y + 0.5
+	update_camera()
+
+func view_corners() -> PackedVector2Array:
+	var corners := PackedVector2Array()
+	for pixel in [Vector2.ZERO, Vector2(size.x, 0), size, Vector2(0, size.y)]:
+		var point := ground_point(pixel)
+		corners.append(Vector2(point.x, point.z))
+	return corners
 
 func orbit(radians: float) -> void:
 	angle = fposmod(angle + radians, TAU)
@@ -102,7 +119,8 @@ func cell_at(screen: Vector2) -> Vector2i:
 		return INVALID
 	var point := ground_point(screen)
 	var cell := Vector2i(floori(point.x),floori(point.z))
-	if ridge_faces.is_empty() and tool != "remove":
+	var picking_roofs := tool == "remove" and not show_traffic
+	if ridge_faces.is_empty() and not picking_roofs:
 		return cell if City.BOUNDS.has_point(cell) else INVALID
 	# Roofs and cliff tops can project over the lot behind them.
 	var pixel := screen * Vector2(scene.size) / size
@@ -120,7 +138,7 @@ func cell_at(screen: Vector2) -> Vector2i:
 					if hit != null and eye.distance_to(hit) < nearest:
 						nearest = eye.distance_to(hit)
 						picked = candidate
-			elif tool == "remove" and city.structures.get(city.lot_owner(candidate),"") in ["home","shop","housing","retail","factory","airport","power","water","school","clinic","depot"]:
+			elif picking_roofs and city.structures.get(city.lot_owner(candidate),"") in ["home","shop","housing","retail","factory","airport","power","water","school","clinic","depot"]:
 				var owner := city.lot_owner(candidate)
 				var area := city.lot_area(owner, "remove")
 				var height := 1.14 if city.structures[owner] == "home" else 0.82
@@ -302,9 +320,7 @@ func update_overlay() -> void:
 		model.at(Vector3(cell.x+0.5,0,cell.y+0.5))
 		if show_traffic and city.is_route(cell):
 			var level := int(city.density.get(cell,0))
-			var color := Color("#64dac0").lerp(Color("#ffa531"),minf(1.0,level/40.0))
-			color = color.lerp(Color("#dc493f"),clampf((level-40)/50.0,0,1))
-			model.box(-0.24,0.14,-0.24,0.48,0.012,0.48,color)
+			model.box(-0.24,0.14,-0.24,0.48,0.012,0.48,Radar.traffic_color(level, city.blocked.has(cell)))
 		elif not show_traffic and planning_view == 2 and city.is_route(cell):
 			var spare: Vector2i = city.development.spare[city.development.grids[cell]]
 			var tint := Color("#e5a141") if mini(spare.x,spare.y) == 0 else Color("#58cfb5")
@@ -324,6 +340,28 @@ func update_overlay() -> void:
 			model.box(-0.46,0.092,-0.46,0.06,0.014,0.92,tint)
 	traffic_overlay.mesh = model.bake()
 
+func draw_traffic_trace(selected: Vector2i, paths: Array[Dictionary]) -> void:
+	traffic_trace.visible = show_traffic and city.is_route(selected)
+	if not traffic_trace.visible:
+		traffic_trace.mesh = null
+		return
+	var model := Art.new()
+	for service in paths:
+		var path: Array = service.path
+		for i in range(1, path.size()):
+			var a: Vector2i = path[i - 1]
+			var b: Vector2i = path[i]
+			var shift := Vector2(b - a)
+			var length := shift.length()
+			model.at(Vector3(a.x + 0.5, 0, a.y + 0.5), atan2(shift.x, shift.y))
+			model.box(-0.079, 0.178, -0.049, 0.158, 0.013, length + 0.098, Color("#213a4b"))
+			model.box(-0.045, 0.191, -0.045, 0.09, 0.008, length + 0.09, Radar.TRACE_COLOR)
+	model.at(Vector3(selected.x + 0.5, 0, selected.y + 0.5))
+	for side in [-0.43, 0.38]:
+		model.box(side, 0.205, -0.43, 0.05, 0.012, 0.86, Radar.SELECTION_COLOR)
+		model.box(-0.43, 0.205, side, 0.86, 0.012, 0.05, Radar.SELECTION_COLOR)
+	traffic_trace.mesh = model.bake()
+
 func set_hover(cell: Vector2i, selected: String) -> void:
 	if cell == hovered and tool == selected:
 		return
@@ -333,7 +371,7 @@ func set_hover(cell: Vector2i, selected: String) -> void:
 
 func update_preview() -> void:
 	cover_material.set_shader_parameter("clear_lot",Vector4.ZERO)
-	preview.visible = City.BOUNDS.has_point(hovered)
+	preview.visible = not show_traffic and City.BOUNDS.has_point(hovered)
 	if not preview.visible or not city:
 		return
 	var model := Art.new()
