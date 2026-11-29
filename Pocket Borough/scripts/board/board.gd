@@ -7,6 +7,7 @@ const Art = preload("res://assets/models/diorama_art.gd")
 const StreetFurniture = preload("res://assets/models/street_furniture.gd")
 const Activity = preload("res://scripts/board/activity.gd")
 const Radar = preload("res://scripts/ui/traffic_radar.gd")
+const Utility = preload("res://scripts/ui/utility_radar.gd")
 const MAPS = [preload("res://assets/maps/terrain/terrain_0.png"), preload("res://assets/maps/terrain/terrain_1.png"), preload("res://assets/maps/terrain/terrain_2.png")]
 const CENTER := Vector3(12, 0, 8)
 const INITIAL_ANGLE := PI / 7.0
@@ -34,7 +35,8 @@ var hovered := INVALID
 var tool := "bridge"
 var trees: Dictionary = {}
 var planning_view := 1
-var show_traffic := false
+var show_radar := false
+var radar_layer := Radar.Layer.TRAFFIC
 var traffic_overlay := MeshInstance3D.new()
 var traffic_trace := MeshInstance3D.new()
 var clock := 0.0
@@ -119,7 +121,7 @@ func cell_at(screen: Vector2) -> Vector2i:
 		return INVALID
 	var point := ground_point(screen)
 	var cell := Vector2i(floori(point.x),floori(point.z))
-	var picking_roofs := tool == "remove" and not show_traffic
+	var picking_roofs := tool == "remove" if not show_radar else radar_layer != Radar.Layer.TRAFFIC
 	if ridge_faces.is_empty() and not picking_roofs:
 		return cell if City.BOUNDS.has_point(cell) else INVALID
 	# Roofs and cliff tops can project over the lot behind them.
@@ -312,27 +314,29 @@ func update_transport() -> void:
 	update_overlay()
 
 func update_overlay() -> void:
-	traffic_overlay.visible = show_traffic or planning_view != 0
+	traffic_overlay.visible = show_radar or planning_view != 0
 	if not traffic_overlay.visible or not city:
+		return
+	if show_radar and radar_layer != Radar.Layer.TRAFFIC:
 		return
 	var model := Art.new()
 	for cell: Vector2i in city.structures:
 		model.at(Vector3(cell.x+0.5,0,cell.y+0.5))
-		if show_traffic and city.is_route(cell):
+		if show_radar and city.is_route(cell):
 			var level := int(city.density.get(cell,0))
 			model.box(-0.24,0.14,-0.24,0.48,0.012,0.48,Radar.traffic_color(level, city.blocked.has(cell)))
-		elif not show_traffic and planning_view == 2 and city.is_route(cell):
+		elif not show_radar and planning_view == 2 and city.is_route(cell):
 			var spare: Vector2i = city.development.spare[city.development.grids[cell]]
 			var tint := Color("#e5a141") if mini(spare.x,spare.y) == 0 else Color("#58cfb5")
 			model.box(-0.20,0.14,-0.20,0.40,0.015,0.40,tint)
 			if city.inlets.has(cell):
 				model.box(-0.07,0.16,-0.07,0.14,0.13,0.14,Color.WHITE)
-		elif not show_traffic and planning_view == 1:
+		elif not show_radar and planning_view == 1:
 			var kind: String = city.structures[cell]
 			if kind in ["housing","retail","factory"]:
 				var tint: Color = {"housing":Color("#62be83"),"retail":Color("#5aa8d0"),"factory":Color("#e9b74c")}[kind]
 				model.box(-0.47,0.084,-0.47,0.94,0.015,0.94,tint)
-	if not show_traffic and planning_view == 3:
+	if not show_radar and planning_view == 3:
 		for cell: Vector2i in city.districts:
 			model.at(Vector3(cell.x+0.5,0,cell.y+0.5))
 			var tint := Color("#b291d1") if city.districts[cell] == 1 else Color("#ed9d7d")
@@ -340,8 +344,38 @@ func update_overlay() -> void:
 			model.box(-0.46,0.092,-0.46,0.06,0.014,0.92,tint)
 	traffic_overlay.mesh = model.bake()
 
+func draw_utility_overlay(selected: Vector2i) -> void:
+	var model := Art.new()
+	var network := Utility.network(city, selected)
+	var cells := city.structures.keys()
+	for inlet: Vector2i in city.inlets:
+		if not city.structures.has(inlet):
+			cells.append(inlet)
+	for cell: Vector2i in cells:
+		var tint := Utility.color(city, cell, radar_layer)
+		if tint == Color.TRANSPARENT:
+			continue
+		if city.is_route(cell):
+			model.at(Vector3(cell.x+0.5, 0, cell.y+0.5))
+			var side := 0.62 if network != Utility.NONE and Utility.network(city, cell) == network else 0.46
+			model.box(-side/2, 0.146, -side/2, side, 0.015, side, tint)
+			if tint == Utility.SOURCE:
+				model.box(-0.11, 0.16, -0.11, 0.22, 0.11, 0.22, tint)
+		else:
+			outline_utility_lot(model, city.lot_area(cell, "remove"), 0.12, tint)
+	if City.BOUNDS.has_point(selected):
+		outline_utility_lot(model, city.lot_area(selected, "remove"), 0.18, Radar.SELECTION_COLOR)
+	traffic_overlay.mesh = model.bake()
+
+func outline_utility_lot(model: Art, area: Rect2i, height: float, tint: Color) -> void:
+	model.at(Vector3(area.position.x, 0, area.position.y))
+	for x in [0.009, area.size.x - 0.059]:
+		model.box(x, height, 0.01, 0.05, 0.019, area.size.y - 0.02, tint)
+	for y in [0.009, area.size.y - 0.059]:
+		model.box(0.01, height, y, area.size.x - 0.02, 0.019, 0.05, tint)
+
 func draw_traffic_trace(selected: Vector2i, paths: Array[Dictionary]) -> void:
-	traffic_trace.visible = show_traffic and city.is_route(selected)
+	traffic_trace.visible = show_radar and radar_layer == Radar.Layer.TRAFFIC and city.is_route(selected)
 	if not traffic_trace.visible:
 		traffic_trace.mesh = null
 		return
@@ -371,7 +405,7 @@ func set_hover(cell: Vector2i, selected: String) -> void:
 
 func update_preview() -> void:
 	cover_material.set_shader_parameter("clear_lot",Vector4.ZERO)
-	preview.visible = not show_traffic and City.BOUNDS.has_point(hovered)
+	preview.visible = not show_radar and City.BOUNDS.has_point(hovered)
 	if not preview.visible or not city:
 		return
 	var model := Art.new()

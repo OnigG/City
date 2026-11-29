@@ -1,6 +1,8 @@
 extends SceneTree
 const City = preload("res://scripts/simulation/city.gd")
 const Main = preload("res://main.tscn")
+const Radar = preload("res://scripts/ui/traffic_radar.gd")
+const Utility = preload("res://scripts/ui/utility_radar.gd")
 var checks := 0
 var failures := 0
 
@@ -27,6 +29,66 @@ func pointer(game, cell: Vector2i, down: bool) -> void:
 	event.button_index = MOUSE_BUTTON_LEFT
 	event.pressed = down
 	game.get_viewport().push_input(event,true)
+
+func click_radar(game, cell: Vector2i) -> void:
+	var point: Vector2 = (Vector2(cell) + Vector2(0.5, 0.5)) * game.radar.map_size() / Vector2(City.BOUNDS.size)
+	for down in [true, false]:
+		var event := InputEventMouseButton.new()
+		event.position = game.radar.position + point
+		event.button_index = MOUSE_BUTTON_LEFT
+		event.pressed = down
+		game.get_viewport().push_input(event, true)
+
+func check_utility_radar() -> void:
+	var game = Main.instantiate()
+	game.playtest = true
+	root.add_child(game)
+	game.set_process(false)
+	game.sound_enabled = false
+	game.select_region(1)
+	var waiting := Vector2i(5,9)
+	for entry in [[Vector2i(4,7),"zone_r"],[waiting,"zone_c"],[Vector2i(18,7),"zone_i"]]:
+		game.tool_buttons[entry[1]].pressed.emit()
+		game.place(entry[0])
+	game.paused = false
+	game._process(16.0)
+	game.paused = true
+	var plant := Vector2i(3,9)
+	game.tool_buttons["power"].pressed.emit()
+	game.place(plant)
+	var funds: int = game.city.funds
+	game.traffic_button.pressed.emit()
+	game.radar_buttons[Radar.Layer.WATER].pressed.emit()
+	click_radar(game, waiting)
+	verify(game.radar.selected == waiting and game.board.focus.x == 5.5, "water radar click focuses the waiting lot")
+	verify(game.labels.radar_details.text.contains("แปลงรอน้ำประปา") and game.labels.radar_details.text.contains("สำรอง 0"), "water is exhausted locally")
+	verify(Utility.color(game.city, waiting, Radar.Layer.WATER) == Utility.MISSING, "waiting lot is highlighted for water")
+	verify(Utility.color(game.city, Vector2i(4,7), Radar.Layer.WATER) == Color.TRANSPARENT, "served house stays neutral when water reserve reaches zero")
+	game.radar_buttons[Radar.Layer.POWER].pressed.emit()
+	verify(game.radar.selected == waiting and not game.board.traffic_trace.visible, "layer change keeps the same lot and clears road traces")
+	verify(game.labels.radar_details.text.contains("ไฟฟ้าพอ · รอน้ำประปา") and game.labels.radar_details.text.contains("สำรอง 8"), "power has independent reserve")
+	verify(Utility.color(game.city, waiting, Radar.Layer.POWER) == Color.TRANSPARENT, "water shortage does not highlight the lot on the power map")
+	game.turn_camera(-0.14)
+	var street := Vector2i(6,8)
+	pointer(game, street, true)
+	pointer(game, street, false)
+	verify(game.radar.selected == street and game.board.traffic_overlay.mesh != null and game.city.funds == funds, "rotated board click inspects the grid without spending")
+	click_radar(game, plant)
+	verify(game.labels.radar_details.text.contains("แหล่งจ่าย · จ่าย 8") and Utility.color(game.city, plant, Radar.Layer.POWER) == Utility.SOURCE, "plant details distinguish its contribution from grid capacity")
+	game.radar_buttons[Radar.Layer.WATER].pressed.emit()
+	game.tab_buttons[2].pressed.emit()
+	game.tool_buttons["water"].pressed.emit()
+	game.place(Vector2i(4,9))
+	game.traffic_button.pressed.emit()
+	click_radar(game, waiting)
+	verify(game.labels.radar_details.text.contains("มีกำลังพอสำหรับแปลงนี้"), "adding water clears the shortage while the lot is pending")
+	game.paused = false
+	game._process(16.0)
+	game.paused = true
+	verify(game.radar.selected == waiting and game.city.structures[waiting] == "retail" and game.labels.radar_details.text.contains("อาคารได้รับบริการ") and game.labels.radar_details.text.contains("สำรอง 7"), "day transition refreshes the selected lot and remaining water")
+	game.select_region(2)
+	verify(game.radar.selected == game.Board.INVALID and game.radar.city == game.city and game.radar.layer == Radar.Layer.WATER, "map change resets selection and keeps the active layer")
+	game.free()
 
 func run() -> void:
 	for tax in [10,16]:
@@ -139,5 +201,6 @@ func run() -> void:
 	verify(game.city.loan == 0 and game.city.funds == before-50,"repay principal")
 	game.free()
 	DirAccess.remove_absolute(path)
+	check_utility_radar()
 	print("Development checks: %d, failures: %d" % [checks,failures])
 	quit(1 if failures else 0)

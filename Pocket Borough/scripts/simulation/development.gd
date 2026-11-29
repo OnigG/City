@@ -5,10 +5,13 @@ const EMPLOYERS := ["shop","retail","factory"]
 const HOMES := ["home","housing"]
 const CONSUMERS := ["home","shop","airport","housing","retail","factory","park","school","clinic","depot"]
 const UPKEEP := {"power":2,"water":2,"park":1,"school":2,"clinic":2,"depot":2}
+const FACILITY_CAPACITY := 8
 var grids := {}
+var capacity := {}
 var spare := {}
 var district := {}
 var problems := {}
+var unmet_utilities := {}
 var demand := {}
 var amenities := {}
 var educated_workers := 0
@@ -49,6 +52,7 @@ func migrate_inlets(city) -> void:
 func survey(city) -> void:
 	map_roads(city)
 	problems.clear()
+	unmet_utilities.clear()
 	district.clear()
 	amenities.clear()
 	upkeep = 0
@@ -69,9 +73,10 @@ func survey(city) -> void:
 			continue
 		district[cell] = grids[access[0]]
 		if kind == "power":
-			spare[district[cell]] += Vector2i(8,0)
+			spare[district[cell]] += Vector2i(FACILITY_CAPACITY,0)
 		elif kind == "water":
-			spare[district[cell]] += Vector2i(0,8)
+			spare[district[cell]] += Vector2i(0,FACILITY_CAPACITY)
+	capacity = spare.duplicate()
 	# Serve occupied lots before reserving space for tomorrow's development.
 	for cell: Vector2i in city.structures:
 		var kind: String = city.structures[cell]
@@ -84,6 +89,7 @@ func survey(city) -> void:
 				amenities[cell] = kind
 		else:
 			problems[cell] = reason
+			unmet_utilities[cell] = exhausted_supply(cell)
 
 	for cell: Vector2i in city.waste:
 		if int(city.waste[cell]) >= 3 and not problems.has(cell):
@@ -92,14 +98,18 @@ func survey(city) -> void:
 func shortage(cell: Vector2i) -> String:
 	if not district.has(cell):
 		return "ต้องมีถนนติดแปลง"
-	var available: Vector2i = spare[district[cell]]
-	if available.x == 0 and available.y == 0:
+	var exhausted := exhausted_supply(cell)
+	if exhausted == Vector2i.ONE:
 		return "ขาดทั้งไฟฟ้าและน้ำประปา"
-	if available.x == 0:
+	if exhausted.x:
 		return "กำลังไฟฟ้าไม่พอ"
-	if available.y == 0:
+	if exhausted.y:
 		return "กำลังประปาไม่พอ"
 	return ""
+
+func exhausted_supply(cell: Vector2i) -> Vector2i:
+	var available: Vector2i = spare[district[cell]]
+	return Vector2i(int(available.x == 0), int(available.y == 0))
 
 func demand_update(city) -> void:
 	var households: float = city.population / 2.0
